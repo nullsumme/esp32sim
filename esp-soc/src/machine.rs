@@ -14,7 +14,9 @@ mod modeled;
 mod web;
 
 #[derive(Clone, Debug)]
-pub enum ScriptAction { Gpio(u8, bool), Serial(String), Uart(usize, String), Stop, Touch(u16, u16, bool), Poke(u32, u32), TouchPad(u8, bool), Ble(String), Analog(u8, esp_periph::AnalogSource),
+pub enum ScriptAction { Gpio(u8, bool), Serial(String), Uart(usize, String), Stop, Touch(u16, u16, bool), Poke(u32, u32),
+    /// `mic [port] <file.wav>`: replace the I2S RX input with a WAV from this time on.
+    Mic(usize, String), TouchPad(u8, bool), Ble(String), Analog(u8, esp_periph::AnalogSource),
     /// `waituart0 <timeout_s> <text>`: hold the rest of the script until UART0 prints `text` (or the
     /// timeout passes), then shift every later action by the time actually waited. Fields: text,
     /// timeout in cycles, the cycle the script placed it at.
@@ -1180,6 +1182,16 @@ impl<S: Soc> Machine<S> {
                 ScriptAction::TouchPad(pin, touched) => self.bus.set_touch_input(pin, touched),
                 ScriptAction::Touch(x, y, d) => { self.bus.touch_input(x, y, d); }
                 ScriptAction::Poke(a, v) => { let _ = self.bus.write32_unpriced(a, v); }
+                ScriptAction::Mic(port, path) => {
+                    let result = std::fs::read(&path).map_err(|e| e.to_string())
+                        .and_then(|bytes| esp_periph::i2s::parse_wav(&bytes))
+                        .and_then(|(rate, frames)| {
+                            let input = self.bus.i2s_input(port).ok_or_else(|| "controller absent".to_string())?;
+                            input.clear();
+                            input.play(frames, rate).map_err(String::from)
+                        });
+                    if let Err(e) = result { eprintln!("[script] mic {path}: {e}"); }
+                }
                 ScriptAction::Analog(pin, mut src) => {
                     // a waveform plays from when it is applied: a `waituart0` before it moves `t`, so the start moves too
                     if let esp_periph::AnalogSource::Wave { start_cycles, .. } = &mut src { *start_cycles = t; }
@@ -1281,6 +1293,9 @@ impl<S: Soc> Machine<S> {
                     ev.push((c, ScriptAction::TouchPad(pn, touched)));
                 }
                 "serial" => ev.push((c, ScriptAction::Serial(format!("{}\n", rest)))),
+                "mic" => { let (port, path) = match rest.split_once(char::is_whitespace) { Some((p @ ("0" | "1"), f)) => (p.parse().unwrap(), f.trim()), _ => (0usize, rest) };
+                           if path.is_empty() { return Err(format!("line {}: mic [port] <file.wav>", ln + 1)); }
+                           ev.push((c, ScriptAction::Mic(port, path.to_string()))); }
                 // adc <gpio> <volts>: constant voltage on an analog pad
                 "adc" => { let mut p = rest.split_whitespace(); let pn = pin(p.next().unwrap_or(""))?;
                            let v: f32 = p.next().and_then(|x| x.parse().ok()).ok_or_else(|| format!("line {}: adc <gpio> <volts>", ln + 1))?;
