@@ -9,6 +9,8 @@ use crate::i2c::{Cst820, I2cDevice, Reg8Device, TouchState};
 pub const PIN_STOPWATCH_TE: u8 = 38;
 pub const PIN_STOPWATCH_BUTTON_A: u8 = 2;
 pub const PIN_STOPWATCH_BUTTON_B: u8 = 1;
+/// CST820 INT: low while a finger is on the panel (firmware arms a falling-edge interrupt).
+pub const PIN_STOPWATCH_TOUCH_INT: u8 = 13;
 
 struct PanelState {
     panel: Co5300,
@@ -59,6 +61,10 @@ impl I2cDevice for PowerDevice {
 pub struct StopWatch {
     wiring: Arc<PowerWiring>,
     gpio_events: u64,
+    cycle: VirtualCycle,
+    touch_irq_level: bool,
+    pending_touch_irq: std::collections::VecDeque<(VirtualCycle, bool)>,
+    edges: Vec<BoardEdge>,
 }
 
 impl StopWatch {
@@ -82,7 +88,18 @@ impl StopWatch {
                 touch: Default::default(),
             }),
             gpio_events: 0,
+            cycle: 0,
+            touch_irq_level: true,
+            pending_touch_irq: Default::default(),
+            edges: Vec::new(),
         }
+    }
+
+    fn queue_touch_irq(&mut self, cycle: VirtualCycle, level: bool) {
+        let last = self.pending_touch_irq.back().copied();
+        if last.map_or(self.touch_irq_level, |(_, l)| l) == level { return; }
+        let at = cycle.max(self.cycle).max(last.map_or(0, |(c, _)| c)).saturating_add(1);
+        self.pending_touch_irq.push_back((at, level));
     }
 }
 
@@ -127,24 +144,40 @@ impl BoardModel for StopWatch {
     fn input_levels(&self) -> Vec<(u8, bool)> {
         let state = self.wiring.panel.lock().expect("StopWatch panel mutex poisoned");
         vec![state.panel.tear_input().expect("StopWatch scan must be configured"),
-            (PIN_STOPWATCH_BUTTON_A, true), (PIN_STOPWATCH_BUTTON_B, true)]
+            (PIN_STOPWATCH_BUTTON_A, true), (PIN_STOPWATCH_BUTTON_B, true),
+            (PIN_STOPWATCH_TOUCH_INT, self.touch_irq_level)]
     }
-    fn touch(&mut self, x: u16, y: u16, down: bool) {
+    fn touch(&mut self, x: u16, y: u16, down: bool) { self.touch_at(self.cycle, x, y, down); }
+    fn touch_at(&mut self, cycle: VirtualCycle, x: u16, y: u16, down: bool) {
         self.wiring.sync();
         if self.wiring.pmic.lock().expect("StopWatch PMIC state mutex poisoned").power_off_requested
             || !self.wiring.expander.lock().expect("StopWatch expander state mutex poisoned").touch_reset_high { return; }
         self.wiring.touch.lock().expect("StopWatch touch mutex poisoned")
             .update(x.min(Self::WIDTH as u16 - 1), y.min(Self::HEIGHT as u16 - 1), down);
+        self.queue_touch_irq(cycle, !down);
     }
     fn next_deadline(&self) -> Option<VirtualCycle> {
-        self.wiring.panel.lock().expect("StopWatch panel mutex poisoned").panel.next_deadline()
+        let panel = self.wiring.panel.lock().expect("StopWatch panel mutex poisoned").panel.next_deadline();
+        match (panel, self.pending_touch_irq.front().map(|(c, _)| *c)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
     fn advance_to(&mut self, cycle: VirtualCycle) {
         self.wiring.sync();
+        while self.pending_touch_irq.front().is_some_and(|(c, _)| *c <= cycle) {
+            let (at, level) = self.pending_touch_irq.pop_front().expect("due touch interrupt must remain pending");
+            self.touch_irq_level = level;
+            self.edges.push(BoardEdge { cycle: at, pin: PIN_STOPWATCH_TOUCH_INT, level });
+        }
         self.wiring.panel.lock().expect("StopWatch panel mutex poisoned").panel.advance_to(cycle);
+        self.cycle = self.cycle.max(cycle);
     }
     fn take_edges(&mut self) -> Vec<BoardEdge> {
-        self.wiring.panel.lock().expect("StopWatch panel mutex poisoned").panel.take_edges()
+        let mut edges = self.wiring.panel.lock().expect("StopWatch panel mutex poisoned").panel.take_edges();
+        edges.append(&mut self.edges);
+        edges.sort_by_key(|e| e.cycle);
+        edges
     }
     fn named_pin(&self, name: &str) -> Option<u8> {
         match name {

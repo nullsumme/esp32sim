@@ -76,7 +76,7 @@ fn factory_devices_and_active_low_button_inputs() {
         assert_eq!(board.named_pin("a"), Some(2));
         assert_eq!(board.named_pin("btn_b"), Some(1));
         assert_eq!(board.named_pin("missing"), None);
-        assert_eq!(board.input_levels(), [(38, false), (2, true), (1, true)]);
+        assert_eq!(board.input_levels(), [(38, false), (2, true), (1, true), (13, true)]);
         assert_eq!(board.display().map(|(w, h, _, _)| (w, h)), Some((468, 466)));
     }
 }
@@ -174,6 +174,20 @@ fn cst820_reports_clamped_touch_and_clears_it_on_expander_reset() {
     update(&mut devices, 0x4f, 0x05, 0, 8);
     update(&mut devices, 0x4f, 0x05, 8, 0);
     assert_eq!(read(&mut devices, 0x15, 0x02, 1), [0]);
+}
+
+#[test]
+fn cst820_interrupt_on_gpio13_is_low_while_touched() {
+    let mut board = StopWatch::new();
+    let mut devices = board.i2c_devices();
+    power_up(&mut devices);
+    board.touch_at(10, 100, 200, true);
+    board.touch_at(10, 120, 200, true);
+    board.touch_at(20, 120, 200, false);
+    board.advance_to(30);
+    let edges: Vec<_> = board.take_edges().into_iter().filter(|e| e.pin == 13).collect();
+    assert_eq!(edges, [BoardEdge { cycle: 11, pin: 13, level: false }, BoardEdge { cycle: 21, pin: 13, level: true }]);
+    assert!(board.input_levels().contains(&(13, true)));
 }
 
 #[test]
