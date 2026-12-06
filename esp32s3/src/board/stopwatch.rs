@@ -4,7 +4,7 @@ use esp_periph::i2c::m5::{M5ioe1, M5ioe1State, M5pm1, M5pm1State};
 use esp_soc::board::{BoardEdge, BoardModel, VirtualCycle};
 use esp_soc::devices::co5300::{Co5300, Co5300Scan};
 
-use crate::i2c::{Cst820, I2cDevice, TouchState};
+use crate::i2c::{Cst820, I2cDevice, Reg8Device, TouchState};
 
 pub const PIN_STOPWATCH_TE: u8 = 38;
 pub const PIN_STOPWATCH_BUTTON_A: u8 = 2;
@@ -115,6 +115,7 @@ impl BoardModel for StopWatch {
                 device: Box::new(M5ioe1::new(self.wiring.expander.clone(), 0)), wiring: self.wiring.clone(),
             })),
             (0, 0x15, Box::new(Cst820::new(self.wiring.touch.clone()))),
+            (0, 0x18, Box::new(Reg8Device::new("es8311", &[(0xfd, 0x83), (0xfe, 0x11)]))),
         ]
     }
     fn display(&self) -> Option<(u32, u32, Vec<u16>, u64)> {
