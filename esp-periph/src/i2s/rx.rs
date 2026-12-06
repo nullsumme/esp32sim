@@ -89,6 +89,11 @@ impl I2s {
             }
             return self.v2_rate(self.v2_rx_clock, self.rx_conf, conf1);
         }
+        // S3/C3 layout: a full-duplex slave RX (RX_SLAVE_MOD, bit 3) has no clock of its own and
+        // runs on the TX clock shared through TX_CONF.SIG_LOOPBACK (bit 27).
+        if self.rx_conf & (1 << 3) != 0 && self.tx_conf & (1 << 27) != 0 {
+            return self.derive_rate();
+        }
         let frame_bits = if self.rx_conf & (1 << 20) != 0 {
             if self.rx_conf & (1 << 22) != 0 {
                 128
@@ -148,7 +153,9 @@ impl I2s {
         let tdm = self.ram.read(0x50);
         let mask = tdm & 0xffff;
         let pdm = self.rx_conf & (1 << 20) != 0;
-        let refused = if self.v2 { (1 << 7) | (3 << 10) | (1 << 18) } else { (1 << 3) | (1 << 7) | (3 << 10) | (1 << 18) };
+        // Classic layout: slave RX only as a full-duplex slave on the shared TX clock (SIG_LOOPBACK, bit 27).
+        let duplex_slave = !self.v2 && self.tx_conf & (1 << 27) != 0;
+        let refused = if self.v2 || duplex_slave { (1 << 7) | (3 << 10) | (1 << 18) } else { (1 << 3) | (1 << 7) | (3 << 10) | (1 << 18) };
         let supported = self.rx_running()
             && [16, 24, 32].contains(&bits)
             && mask != 0
