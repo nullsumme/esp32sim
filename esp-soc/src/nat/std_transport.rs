@@ -25,7 +25,7 @@ static CONNECTING: AtomicUsize = AtomicUsize::new(0);
 pub(super) struct ConnectPermit<'a>(&'a AtomicUsize);
 impl<'a> ConnectPermit<'a> {
     pub(super) fn acquire(counter: &'a AtomicUsize) -> Option<Self> {
-        counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MAX_CONNECTS).then_some(n + 1)).ok().map(|_| Self(counter))
+        counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MAX_CONNECTS).then_some(n + 1)).ok().map(|_| Self(counter))
     }
 }
 impl Drop for ConnectPermit<'_> {
